@@ -275,13 +275,11 @@ exports.searchFeeStudents = asyncHandler(async (req, res) => {
 
     const nextDue = unpaidInsts[0] || null;
 
-    // Overdue installments plus installments due in current calendar cycle
+    // Overdue installments plus installments due in current calendar cycle (0 if this month is settled)
     const currentCycleInsts = unpaidInsts.filter((i) => new Date(i.dueDate) <= endOfMonth);
     const feeCurrentDue =
       currentCycleInsts.length > 0
         ? currentCycleInsts.reduce((sum, i) => sum + (Number(i.amount) - Number(i.paidAmount || 0)), 0)
-        : nextDue
-        ? Number(nextDue.amount) - Number(nextDue.paidAmount || 0)
         : 0;
 
     existing.totalFee += fee.totalPayable;
@@ -299,6 +297,7 @@ exports.searchFeeStudents = asyncHandler(async (req, res) => {
         amount: Math.round((Number(nextDue.amount) - Number(nextDue.paidAmount || 0)) * 100) / 100,
         dueDate: nextDue.dueDate,
         isOverdue: new Date(nextDue.dueDate) < now,
+        isCurrentMonth: new Date(nextDue.dueDate) <= endOfMonth,
       };
     }
 
@@ -317,6 +316,7 @@ exports.searchFeeStudents = asyncHandler(async (req, res) => {
             amount: Math.round((Number(nextDue.amount) - Number(nextDue.paidAmount || 0)) * 100) / 100,
             dueDate: nextDue.dueDate,
             isOverdue: new Date(nextDue.dueDate) < now,
+            isCurrentMonth: new Date(nextDue.dueDate) <= endOfMonth,
           }
         : null,
       installments: fee.installments,
@@ -499,17 +499,16 @@ exports.getPendingFees = asyncHandler(async (req, res) => {
       0
     );
 
-    // Current due: installments overdue plus installments due in current month (or next due installment if none in month)
+    // Current due: installments overdue plus installments due in current month (0 if this month is already cleared)
     const currentCycleInsts = unpaidInsts.filter((i) => new Date(i.dueDate) <= endOfMonth);
     const currentDueAmount =
       currentCycleInsts.length > 0
         ? currentCycleInsts.reduce((sum, i) => sum + (Number(i.amount) - Number(i.paidAmount || 0)), 0)
-        : nextDue
-        ? Number(nextDue.amount) - Number(nextDue.paidAmount || 0)
         : 0;
 
     const overdue = overdueInsts.length > 0;
-    const isDueSoon = nextDue && (new Date(nextDue.dueDate) - now) < 7 * 86400000;
+    const isDueThisMonth = currentCycleInsts.length > 0;
+    const isDueSoon = isDueThisMonth && nextDue && (new Date(nextDue.dueDate) - now) < 7 * 86400000;
 
     return {
       ...obj,
@@ -522,10 +521,11 @@ exports.getPendingFees = asyncHandler(async (req, res) => {
             amount: Math.round((Number(nextDue.amount) - Number(nextDue.paidAmount || 0)) * 100) / 100,
             dueDate: nextDue.dueDate,
             isOverdue: new Date(nextDue.dueDate) < now,
+            isCurrentMonth: new Date(nextDue.dueDate) <= endOfMonth,
           }
         : null,
       nextDueDate: nextDue?.dueDate || null,
-      urgency: overdue ? "critical" : isDueSoon ? "upcoming" : "moderate",
+      urgency: overdue ? "critical" : isDueSoon ? "upcoming" : isDueThisMonth ? "moderate" : "cleared_this_month",
     };
   });
   res.json({ success: true, count: data.length, data });
