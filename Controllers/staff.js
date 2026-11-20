@@ -19,12 +19,23 @@ const getStaffCatalog = asyncHandler(async (req, res) => {
 });
 
 /**
- * Lists all staff members belonging to the current academy.
+ * Lists all staff members and/or teachers belonging to the current academy.
+ * Optional query parameter: ?role=academy_staff | ?role=teacher | ?role=all
  */
 const getStaffMembers = asyncHandler(async (req, res) => {
+  const { role } = req.query;
+  let roleQuery = { $in: ["academy_staff", "teacher"] };
+  if (role === "teacher") {
+    roleQuery = "teacher";
+  } else if (role === "academy_staff") {
+    roleQuery = "academy_staff";
+  } else if (role && role !== "all") {
+    roleQuery = role;
+  }
+
   const staff = await User.find({
     academyId: req.academy._id,
-    role: "academy_staff",
+    role: roleQuery,
     isDeleted: { $ne: true },
   })
     .select("-password")
@@ -39,13 +50,13 @@ const getStaffMembers = asyncHandler(async (req, res) => {
 });
 
 /**
- * Retrieves a single staff member by ID within the current academy.
+ * Retrieves a single staff member or teacher by ID within the current academy.
  */
 const getStaffMemberById = asyncHandler(async (req, res) => {
   const staff = await User.findOne({
     _id: req.params.id,
     academyId: req.academy._id,
-    role: "academy_staff",
+    role: { $in: ["academy_staff", "teacher"] },
     isDeleted: { $ne: true },
   })
     .select("-password")
@@ -54,7 +65,7 @@ const getStaffMemberById = asyncHandler(async (req, res) => {
   if (!staff) {
     return res.status(404).json({
       success: false,
-      message: "Staff member not found in this academy.",
+      message: "Staff member or teacher not found in this academy.",
     });
   }
 
@@ -167,14 +178,14 @@ const updateStaffPermissions = asyncHandler(async (req, res) => {
   const staff = await User.findOne({
     _id: req.params.id,
     academyId: req.academy._id,
-    role: "academy_staff",
+    role: { $in: ["academy_staff", "teacher"] },
     isDeleted: { $ne: true },
   });
 
   if (!staff) {
     return res.status(404).json({
       success: false,
-      message: "Staff member not found in this academy.",
+      message: "Staff member or teacher not found in this academy.",
     });
   }
 
@@ -201,14 +212,14 @@ const updateStaffProfile = asyncHandler(async (req, res) => {
   const staff = await User.findOne({
     _id: req.params.id,
     academyId: req.academy._id,
-    role: "academy_staff",
+    role: { $in: ["academy_staff", "teacher"] },
     isDeleted: { $ne: true },
   });
 
   if (!staff) {
     return res.status(404).json({
       success: false,
-      message: "Staff member not found in this academy.",
+      message: "Staff member or teacher not found in this academy.",
     });
   }
 
@@ -245,14 +256,14 @@ const updateStaffStatus = asyncHandler(async (req, res) => {
   const staff = await User.findOne({
     _id: req.params.id,
     academyId: req.academy._id,
-    role: "academy_staff",
+    role: { $in: ["academy_staff", "teacher"] },
     isDeleted: { $ne: true },
   });
 
   if (!staff) {
     return res.status(404).json({
       success: false,
-      message: "Staff member not found in this academy.",
+      message: "Staff member or teacher not found in this academy.",
     });
   }
 
@@ -287,14 +298,14 @@ const deleteStaffMember = asyncHandler(async (req, res) => {
   const staff = await User.findOne({
     _id: req.params.id,
     academyId: req.academy._id,
-    role: "academy_staff",
+    role: { $in: ["academy_staff", "teacher"] },
     isDeleted: { $ne: true },
   });
 
   if (!staff) {
     return res.status(404).json({
       success: false,
-      message: "Staff member not found in this academy.",
+      message: "Staff member or teacher not found in this academy.",
     });
   }
 

@@ -265,4 +265,51 @@ describe("Academy Staff Custom Permissions & Access Control", () => {
     // Owner is confirmed as academy owner
     assert.strictEqual(isAcademyOwner(mockOwner, mockAcademyA), true);
   });
+
+  test("10. Teacher with explicit permission granted succeeds on permission check", () => {
+    const teacherWithCoursePerm = {
+      _id: "teacher_user_1",
+      role: "teacher",
+      academyId: academyAId,
+      permissions: [PERMISSIONS.COURSES_CREATE, PERMISSIONS.COURSES_UPDATE, PERMISSIONS.BATCHES_CREATE],
+    };
+
+    assert.strictEqual(hasPermission(teacherWithCoursePerm, PERMISSIONS.COURSES_CREATE), true);
+    assert.strictEqual(hasPermission(teacherWithCoursePerm, PERMISSIONS.COURSES_UPDATE), true);
+    assert.strictEqual(hasPermission(teacherWithCoursePerm, PERMISSIONS.BATCHES_CREATE), true);
+
+    const middleware = requirePermission(PERMISSIONS.COURSES_UPDATE);
+    const { req, res, next, getNext, getStatus } = createMockHttp({
+      user: teacherWithCoursePerm,
+      academy: mockAcademyA,
+    });
+
+    middleware(req, res, next);
+    assert.strictEqual(getNext(), true);
+    assert.strictEqual(getStatus(), null);
+  });
+
+  test("11. Teacher without permission receives 403 Forbidden on restricted action", () => {
+    const teacherStandard = {
+      _id: "teacher_user_2",
+      role: "teacher",
+      academyId: academyAId,
+      permissions: [], // no extra permissions
+    };
+
+    assert.strictEqual(hasPermission(teacherStandard, PERMISSIONS.COURSES_CREATE), false);
+    assert.strictEqual(hasPermission(teacherStandard, PERMISSIONS.FEES_READ), false);
+
+    const middleware = requirePermission(PERMISSIONS.COURSES_CREATE);
+    const { req, res, next, getNext, getStatus, getBody } = createMockHttp({
+      user: teacherStandard,
+      academy: mockAcademyA,
+    });
+
+    middleware(req, res, next);
+    assert.strictEqual(getNext(), false);
+    assert.strictEqual(getStatus(), 403);
+    assert.strictEqual(getBody().success, false);
+    assert.ok(getBody().message.includes("courses.create"));
+  });
 });

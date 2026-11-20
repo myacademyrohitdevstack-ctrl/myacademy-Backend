@@ -165,7 +165,7 @@ function hasPermission(user, permission) {
   if (!user) return false;
   if (user.platformRole === "super_admin") return true;
   if (user.role === "admin") return true;
-  if (user.role === "academy_staff") {
+  if (user.role === "academy_staff" || user.role === "teacher") {
     if (!Array.isArray(user.permissions)) return false;
     return user.permissions.includes(permission);
   }
