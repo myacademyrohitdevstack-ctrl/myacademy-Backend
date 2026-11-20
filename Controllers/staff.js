@@ -1,5 +1,6 @@
 const bcrypt = require("bcryptjs");
 const User = require("../Modals/User");
+const Teacher = require("../Modals/Teacher");
 const asyncHandler = require("../Utils/asyncHandler");
 const {
   VALID_PERMISSIONS_LIST,
@@ -79,7 +80,7 @@ const getStaffMemberById = asyncHandler(async (req, res) => {
  * Creates / onboards a new staff member with explicit permissions.
  */
 const createStaffMember = asyncHandler(async (req, res) => {
-  const { fullName, email, phone, password, staffTitle, permissions } = req.body;
+  const { fullName, email, phone, password, staffTitle, permissions, role } = req.body;
 
   if (!fullName || !email || !password) {
     return res.status(400).json({
@@ -124,6 +125,7 @@ const createStaffMember = asyncHandler(async (req, res) => {
     });
   }
 
+  const targetRole = role === "teacher" ? "teacher" : "academy_staff";
   const hashedPassword = await bcrypt.hash(password, 10);
 
   const staffUser = await User.create({
@@ -131,8 +133,13 @@ const createStaffMember = asyncHandler(async (req, res) => {
     email: normalizedEmail,
     phone: phone ? phone.trim() : "",
     password: hashedPassword,
-    role: "academy_staff",
-    staffTitle: staffTitle ? staffTitle.trim() : "",
+    role: targetRole,
+    staffTitle:
+      targetRole === "teacher"
+        ? staffTitle?.trim() || "Faculty Member"
+        : staffTitle
+        ? staffTitle.trim()
+        : "",
     permissions: requestedPermissions,
     academyId: req.academy._id,
     approvalStatus: "approved",
@@ -140,13 +147,20 @@ const createStaffMember = asyncHandler(async (req, res) => {
     invitedBy: req.user._id,
   });
 
+  if (targetRole === "teacher") {
+    await Teacher.create({
+      user: staffUser._id,
+      academyId: req.academy._id,
+    });
+  }
+
   const createdStaff = await User.findById(staffUser._id)
     .select("-password")
     .populate("invitedBy", "fullName email");
 
   return res.status(201).json({
     success: true,
-    message: "Staff member created successfully.",
+    message: `${targetRole === "teacher" ? "Teacher" : "Staff member"} created successfully.`,
     staff: createdStaff,
   });
 });
@@ -314,9 +328,16 @@ const deleteStaffMember = asyncHandler(async (req, res) => {
   staff.deletedBy = req.user._id;
   await staff.save();
 
+  if (staff.role === "teacher") {
+    await Teacher.updateOne(
+      { user: staff._id, academyId: req.academy._id },
+      { isDeleted: true, deletedAt: new Date(), deletedBy: req.user._id }
+    );
+  }
+
   return res.status(200).json({
     success: true,
-    message: "Staff member removed successfully.",
+    message: `${staff.role === "teacher" ? "Teacher" : "Staff member"} removed successfully.`,
   });
 });
 
