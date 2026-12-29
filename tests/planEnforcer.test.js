@@ -91,3 +91,77 @@ describe("SaaS Plan Enforcement: Quota Math & Boundary Conditions", () => {
     assert.strictEqual(res.remaining, Infinity);
   });
 });
+
+describe("SaaS Subscription Expiry & Date Parsing", () => {
+  const {
+    parseSubscriptionDate,
+    evaluateSubscriptionExpiry,
+  } = require("../Utils/planEnforcer");
+
+  test("Parses YYYY-MM-DD end dates to end-of-day IST (+05:30)", () => {
+    const start = parseSubscriptionDate("2026-12-29", { endOfDay: false });
+    const end = parseSubscriptionDate("2026-12-29", { endOfDay: true });
+    assert.strictEqual(start.toISOString(), "2026-12-28T18:30:00.000Z");
+    assert.strictEqual(end.toISOString(), "2026-12-29T18:29:59.999Z");
+  });
+
+  test("Marks active subscription past currentPeriodEnd as expired", () => {
+    const now = new Date("2026-12-29T06:00:00.000Z");
+    const res = evaluateSubscriptionExpiry(
+      {
+        status: "active",
+        currentPeriodEnd: new Date("2026-12-28T18:29:59.999Z"),
+      },
+      now
+    );
+    assert.strictEqual(res.expired, true);
+    assert.strictEqual(res.effectiveStatus, "expired");
+    assert.strictEqual(res.code, "SUBSCRIPTION_EXPIRED");
+    assert.strictEqual(res.isExpiringSoon, false);
+  });
+
+  test("Marks trialing subscription past trialEndsAt as TRIAL_EXPIRED", () => {
+    const now = new Date("2026-12-29T06:00:00.000Z");
+    const res = evaluateSubscriptionExpiry(
+      {
+        status: "trialing",
+        trialEndsAt: new Date("2026-12-20T18:29:59.999Z"),
+        currentPeriodEnd: new Date("2027-01-20T18:29:59.999Z"),
+      },
+      now
+    );
+    assert.strictEqual(res.expired, true);
+    assert.strictEqual(res.effectiveStatus, "expired");
+    assert.strictEqual(res.code, "TRIAL_EXPIRED");
+  });
+
+  test("Flags active subscription ending within 7 days as expiring soon", () => {
+    const now = new Date("2026-12-29T06:00:00.000Z");
+    const res = evaluateSubscriptionExpiry(
+      {
+        status: "active",
+        currentPeriodEnd: new Date("2027-01-02T18:29:59.999Z"),
+      },
+      now
+    );
+    assert.strictEqual(res.expired, false);
+    assert.strictEqual(res.effectiveStatus, "active");
+    assert.strictEqual(res.isExpiringSoon, true);
+    assert.ok(res.daysRemaining >= 4 && res.daysRemaining <= 5);
+  });
+
+  test("Preserves open-ended active subscription and non-active statuses", () => {
+    const now = new Date("2026-12-29T06:00:00.000Z");
+    const open = evaluateSubscriptionExpiry({ status: "active", currentPeriodEnd: null }, now);
+    assert.strictEqual(open.expired, false);
+    assert.strictEqual(open.effectiveStatus, "active");
+    assert.strictEqual(open.isExpiringSoon, false);
+
+    const cancelled = evaluateSubscriptionExpiry(
+      { status: "cancelled", currentPeriodEnd: new Date("2026-12-20T00:00:00.000Z") },
+      now
+    );
+    assert.strictEqual(cancelled.expired, false);
+    assert.strictEqual(cancelled.effectiveStatus, "cancelled");
+  });
+});

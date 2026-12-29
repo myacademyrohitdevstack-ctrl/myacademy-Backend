@@ -13,5 +13,7 @@ router.post('/plans', controller.createPlan);
 router.patch('/plans/:planId', controller.updatePlan);
 router.get('/subscriptions', controller.listSubscriptions);
 router.post('/subscriptions', controller.assignSubscription);
+router.post('/subscriptions/sync', controller.syncSubscriptions);
+router.patch('/subscriptions/:subscriptionId', controller.updateSubscription);
 router.get('/audit-logs', controller.getAuditLogs);
 module.exports = router;

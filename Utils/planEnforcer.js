@@ -162,6 +162,122 @@ function isFeatureAllowed(featuresList, requestedFeature) {
   });
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Parses a date or YYYY-MM-DD calendar string safely in IST (+05:30).
+ * When endOfDay is true for date-only strings, returns 23:59:59.999+05:30 so the
+ * subscription remains active through the entire final calendar day.
+ */
+function parseSubscriptionDate(value, { endOfDay = false } = {}) {
+  if (value === null || value === undefined || value === "") return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+  const str = String(value).trim();
+  if (DATE_ONLY_REGEX.test(str)) {
+    const suffix = endOfDay ? "T23:59:59.999+05:30" : "T00:00:00.000+05:30";
+    const parsed = new Date(`${str}${suffix}`);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  const parsed = new Date(str);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+/**
+ * Evaluates whether a subscription's trial or billing period has lapsed.
+ */
+function evaluateSubscriptionExpiry(sub, now = new Date()) {
+  if (!sub) {
+    return {
+      expired: false,
+      code: null,
+      effectiveStatus: "none",
+      effectiveEndDate: null,
+      daysRemaining: null,
+      isExpiringSoon: false,
+    };
+  }
+
+  const trialEnd = sub.trialEndsAt ? new Date(sub.trialEndsAt) : null;
+  const periodEnd = sub.currentPeriodEnd ? new Date(sub.currentPeriodEnd) : null;
+  const validTrialEnd = trialEnd && !Number.isNaN(trialEnd.getTime()) ? trialEnd : null;
+  const validPeriodEnd = periodEnd && !Number.isNaN(periodEnd.getTime()) ? periodEnd : null;
+
+  let expired = false;
+  let code = null;
+  let effectiveEndDate =
+    sub.status === "trialing" ? validTrialEnd || validPeriodEnd : validPeriodEnd || validTrialEnd;
+
+  if (sub.status === "trialing") {
+    if (validTrialEnd && validTrialEnd < now) {
+      expired = true;
+      code = "TRIAL_EXPIRED";
+      effectiveEndDate = validTrialEnd;
+    } else if (validPeriodEnd && validPeriodEnd < now) {
+      expired = true;
+      code = "SUBSCRIPTION_EXPIRED";
+      effectiveEndDate = validPeriodEnd;
+    }
+  } else if (sub.status === "active") {
+    if (validPeriodEnd && validPeriodEnd < now) {
+      expired = true;
+      code = "SUBSCRIPTION_EXPIRED";
+      effectiveEndDate = validPeriodEnd;
+    }
+  } else if (sub.status === "expired") {
+    expired = true;
+    code = validTrialEnd && !validPeriodEnd ? "TRIAL_EXPIRED" : "SUBSCRIPTION_EXPIRED";
+  }
+
+  const effectiveStatus = expired ? "expired" : sub.status;
+  const daysRemaining = effectiveEndDate
+    ? Math.ceil((effectiveEndDate.getTime() - now.getTime()) / DAY_MS)
+    : null;
+  const isExpiringSoon =
+    !expired &&
+    ["active", "trialing"].includes(effectiveStatus) &&
+    daysRemaining !== null &&
+    daysRemaining >= 0 &&
+    daysRemaining <= 7;
+
+  return {
+    expired,
+    code,
+    effectiveStatus,
+    effectiveEndDate,
+    daysRemaining,
+    isExpiringSoon,
+  };
+}
+
+/**
+ * Transitions stale 'active' or 'trialing' subscriptions whose end date has passed to 'expired'.
+ */
+async function syncExpiredSubscriptions(academyId = null, now = new Date()) {
+  const baseFilter = academyId ? { academyId } : {};
+  const result = await AcademySubscription.updateMany(
+    {
+      ...baseFilter,
+      $or: [
+        {
+          status: "trialing",
+          trialEndsAt: { $ne: null, $lt: now },
+        },
+        {
+          status: { $in: ["active", "trialing"] },
+          currentPeriodEnd: { $ne: null, $lt: now },
+        },
+      ],
+    },
+    {
+      $set: { status: "expired" },
+    }
+  );
+  return { modifiedCount: result.modifiedCount || 0 };
+}
+
 /**
  * Retrieves the effective subscription, plan, and limits for an academy.
  */
@@ -170,50 +286,32 @@ async function getAcademySubscription(academyId) {
     throw new Error("Academy ID is required for plan validation.");
   }
 
+  const now = new Date();
+  await syncExpiredSubscriptions(academyId, now);
+
   // 1. Try to find the latest active or trialing subscription
-  let subscription = await AcademySubscription.findOne({
+  const subscription = await AcademySubscription.findOne({
     academyId,
     status: { $in: ["active", "trialing"] },
   })
     .sort({ createdAt: -1 })
     .populate("planId");
 
-  const now = new Date();
-
-  // 2. If found, verify time validity
+  // 2. If found, double-check time validity
   if (subscription) {
-    // Check if trial has expired
-    if (
-      subscription.status === "trialing" &&
-      subscription.trialEndsAt &&
-      new Date(subscription.trialEndsAt) < now
-    ) {
+    const expiry = evaluateSubscriptionExpiry(subscription, now);
+    if (expiry.expired) {
       return {
         subscription,
         plan: subscription.planId,
         limits: subscription.planId?.limits || {},
         features: subscription.planId?.features || [],
         isActive: false,
-        code: "TRIAL_EXPIRED",
+        code: expiry.code || "SUBSCRIPTION_EXPIRED",
         reason:
-          "Your academy free trial has expired. Please choose a subscription plan to continue adding students, courses, and batches.",
-      };
-    }
-
-    // Check if subscription period has lapsed
-    if (
-      subscription.currentPeriodEnd &&
-      new Date(subscription.currentPeriodEnd) < now
-    ) {
-      return {
-        subscription,
-        plan: subscription.planId,
-        limits: subscription.planId?.limits || {},
-        features: subscription.planId?.features || [],
-        isActive: false,
-        code: "SUBSCRIPTION_EXPIRED",
-        reason:
-          "Your academy subscription billing cycle has expired. Please renew your plan to continue creating resources.",
+          expiry.code === "TRIAL_EXPIRED"
+            ? "Your academy free trial has expired. Please choose a subscription plan to continue adding students, courses, and batches."
+            : "Your academy subscription billing cycle has expired. Please renew your plan to continue creating resources.",
       };
     }
 
@@ -241,14 +339,23 @@ async function getAcademySubscription(academyId) {
     .populate("planId");
 
   if (pastSubscription) {
+    const expiry = evaluateSubscriptionExpiry(pastSubscription, now);
     return {
       subscription: pastSubscription,
       plan: pastSubscription.planId,
       limits: pastSubscription.planId?.limits || {},
       features: pastSubscription.planId?.features || [],
       isActive: false,
-      code: "SUBSCRIPTION_INACTIVE",
-      reason: `Your academy subscription status is currently '${pastSubscription.status}'. Please activate or renew your plan.`,
+      code:
+        pastSubscription.status === "expired"
+          ? expiry.code || "SUBSCRIPTION_EXPIRED"
+          : "SUBSCRIPTION_INACTIVE",
+      reason:
+        pastSubscription.status === "expired"
+          ? expiry.code === "TRIAL_EXPIRED"
+            ? "Your academy free trial has expired. Please choose a subscription plan to continue adding students, courses, and batches."
+            : "Your academy subscription billing cycle has expired. Please renew your plan to continue creating resources."
+          : `Your academy subscription status is currently '${pastSubscription.status}'. Please activate or renew your plan.`,
     };
   }
 
@@ -451,6 +558,8 @@ async function getUsageSummary(academyId) {
     };
   };
 
+  const expiry = evaluateSubscriptionExpiry(subInfo.subscription);
+
   return {
     plan: {
       id: subInfo.plan?._id || null,
@@ -463,10 +572,14 @@ async function getUsageSummary(academyId) {
       ? {
           id: subInfo.subscription._id,
           status: subInfo.subscription.status,
+          effectiveStatus: expiry.effectiveStatus,
           billingCycle: subInfo.subscription.billingCycle,
           startsAt: subInfo.subscription.startsAt,
           currentPeriodEnd: subInfo.subscription.currentPeriodEnd,
           trialEndsAt: subInfo.subscription.trialEndsAt,
+          daysRemaining: expiry.daysRemaining,
+          isExpired: expiry.expired,
+          isExpiringSoon: expiry.isExpiringSoon,
           isTrial: subInfo.subscription.status === "trialing",
         }
       : null,
@@ -488,4 +601,7 @@ module.exports = {
   assertResourceLimit,
   assertFeatureEnabled,
   getUsageSummary,
+  parseSubscriptionDate,
+  evaluateSubscriptionExpiry,
+  syncExpiredSubscriptions,
 };
