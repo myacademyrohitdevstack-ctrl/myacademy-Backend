@@ -204,7 +204,7 @@ const getPendingAttendanceSessions = asyncHandler(async (req, res) => {
 
   const query = {
     academyId: req.academy._id,
-    date: { $lte: today },
+    date: { $lt: today },
     attendanceMarked: false,
     status: { $nin: ["cancelled", "rescheduled"] },
     isDeleted: false,

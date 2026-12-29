@@ -99,6 +99,35 @@ const markAttendance = asyncHandler(async (req, res) => {
     });
   }
 
+  // If marked by batch + date without a sessionId, auto-link when exactly one matching unmarked session exists
+  // (only if no legacy batch+date attendance already exists for this day)
+  if (!sessionDoc) {
+    const legacyExists = await Attendance.findOne({
+      batch: targetBatchId,
+      academyId: req.academy._id,
+      date: attendanceDate,
+      session: null,
+      isDeleted: false,
+    });
+    if (!legacyExists) {
+      const sessionQuery = {
+        academyId: req.academy._id,
+        batch: targetBatchId,
+        date: attendanceDate,
+        attendanceMarked: false,
+        status: { $nin: ["cancelled", "rescheduled"] },
+        isDeleted: false,
+      };
+      if (req.user.role === "teacher") {
+        sessionQuery.$or = [{ teacher: req.user._id }, { substituteTeacher: req.user._id }];
+      }
+      const matchingSessions = await ClassSession.find(sessionQuery).limit(2);
+      if (matchingSessions.length === 1) {
+        sessionDoc = matchingSessions[0];
+      }
+    }
+  }
+
   // Check if attendance already exists
   const existQuery = {
     batch: targetBatchId,
@@ -225,7 +254,7 @@ const markAttendance = asyncHandler(async (req, res) => {
  */
 const updateAttendance = asyncHandler(async (req, res) => {
   const { attendanceId } = req.params;
-  const { records, reason = "Attendance correction" } = req.body;
+  const { records, reason = "Attendance correction", sessionId: rawSessionId, session: rawSession } = req.body;
 
   if (!records?.length) {
     return res.status(400).json({
@@ -282,6 +311,35 @@ const updateAttendance = asyncHandler(async (req, res) => {
   }
 
   await attendance.save();
+
+  // If updating a legacy batch+date attendance from a scheduled session link, sync the session status
+  const linkSessionId = rawSession || rawSessionId;
+  if (linkSessionId && !attendance.session) {
+    const sessionDoc = await ClassSession.findOne({
+      _id: linkSessionId,
+      academyId: req.academy._id,
+      batch: attendance.batch,
+      date: attendance.date,
+      isDeleted: false,
+    });
+    const isAuthorizedForSession =
+      req.user.role !== "teacher" ||
+      String(sessionDoc?.teacher) === String(req.user._id) ||
+      String(sessionDoc?.substituteTeacher) === String(req.user._id);
+    if (
+      sessionDoc &&
+      isAuthorizedForSession &&
+      sessionDoc.status !== "cancelled" &&
+      !sessionDoc.attendanceMarked
+    ) {
+      attendance.session = sessionDoc._id;
+      await attendance.save();
+      sessionDoc.attendanceMarked = true;
+      sessionDoc.attendance = attendance._id;
+      sessionDoc.status = "completed";
+      await sessionDoc.save();
+    }
+  }
 
   if (auditEntries.length > 0) {
     await AttendanceAuditLog.create({
